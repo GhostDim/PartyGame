@@ -29,8 +29,10 @@ let seenStatus = null;
 let hostAuthed = !isHost;
 let syncing = false;
 let lightsSync = false;
+let audioSync = false;
 let gamesReady = false;
 let lights = { enabled: true, brightness: 5, hardware: 'wait' };
+let audioLevel = { volume: 100, hardware: 'ok' };
 
 function show(name) {
   Object.keys(views).forEach((key) => {
@@ -424,6 +426,27 @@ function resetLeaveConfirm() {
   document.getElementById('leave-confirm').hidden = true;
 }
 
+function audioLabel(volume) {
+  return volume === 0 ? 'Выкл' : volume + '%';
+}
+
+function renderAudio() {
+  const slider = document.getElementById('audio-volume');
+  const level = document.getElementById('audio-level');
+  const hint = document.getElementById('audio-hint');
+  if (!slider || !level) return;
+  audioSync = true;
+  if (document.activeElement !== slider) {
+    slider.value = String(audioLevel.volume);
+    level.textContent = audioLabel(audioLevel.volume);
+  }
+  if (hint) {
+    hint.hidden = audioLevel.hardware !== 'off';
+    hint.textContent = 'Нет звуковой карты. Громкость сохранится, динамик молчит.';
+  }
+  audioSync = false;
+}
+
 function renderLights() {
   const toggle = document.getElementById('lights-toggle');
   const slider = document.getElementById('lights-brightness');
@@ -451,6 +474,7 @@ function openSettings() {
   hint.hidden = typeof navigator.vibrate === 'function';
   hint.textContent = 'Этот браузер не разрешает вибрацию для страницы.';
   renderLights();
+  renderAudio();
   resetLeaveConfirm();
   if (!settingsDialog.open) settingsDialog.showModal();
 }
@@ -530,6 +554,12 @@ function sendEki(type) {
   socket.emit('player_action', { type });
 }
 
+function sendQuizPack(packId) {
+  if (!quiz || quiz.phase !== 'packs' || !me || !me.isHost || !packId) return;
+  buzz(30);
+  socket.emit('player_action', { type: 'pack', packId });
+}
+
 function sendQuizAnswer(option) {
   if (!quiz || (quiz.phase !== 'ask' && quiz.phase !== 'final')) return;
   if (quizMine && quizMine.option != null) return;
@@ -556,6 +586,15 @@ function sendQuizBet(lock) {
   quizMine = Object.assign({}, quizMine, { bet: amount, betLocked: !!lock });
   socket.emit('player_action', { type: 'bet', amount, lock: !!lock });
   if (lock) paintPlayerQuiz();
+}
+
+const quizPacks = document.getElementById('quiz-packs');
+if (quizPacks) {
+  quizPacks.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-pack]');
+    if (!button || button.disabled) return;
+    sendQuizPack(button.dataset.pack);
+  });
 }
 
 const quizOptions = document.getElementById('quiz-options');
@@ -767,6 +806,26 @@ if (isHost) {
     });
   }
 
+  const audioSlider = document.getElementById('audio-volume');
+  let audioTimer = null;
+  if (audioSlider) {
+    const sendVolume = () => {
+      socket.emit('set_audio', { volume: Number(audioSlider.value) });
+    };
+    audioSlider.addEventListener('input', () => {
+      if (audioSync) return;
+      const volume = Number(audioSlider.value);
+      document.getElementById('audio-level').textContent = audioLabel(volume);
+      clearTimeout(audioTimer);
+      audioTimer = setTimeout(sendVolume, 80);
+    });
+    audioSlider.addEventListener('change', () => {
+      if (audioSync) return;
+      clearTimeout(audioTimer);
+      sendVolume();
+    });
+  }
+
   const lightsToggle = document.getElementById('lights-toggle');
   const lightsSlider = document.getElementById('lights-brightness');
   let lightsTimer = null;
@@ -973,6 +1032,11 @@ if (isHost) {
     if (!next) return;
     lights = next;
     renderLights();
+  });
+  socket.on('audio_state', (next) => {
+    if (!next) return;
+    audioLevel = next;
+    renderAudio();
   });
 
   socket.on('admin_ok', ({ token, playerId }) => {

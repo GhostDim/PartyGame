@@ -114,6 +114,7 @@ function bindAdmin(socket, token) {
   socket.emit('admin_ok', { token, playerId: player ? player.id : null });
   socket.emit('board_stats', lastBoard);
   socket.emit('lights_state', lights.snapshot());
+  socket.emit('audio_state', audio.snapshot());
   if (player) socket.emit('player_ready', { player });
   broadcast();
 }
@@ -129,6 +130,13 @@ function emitLights() {
   const snap = lights.snapshot();
   for (const socket of io.sockets.sockets.values()) {
     if (socket.data.isAdmin) socket.emit('lights_state', snap);
+  }
+}
+
+function emitAudio() {
+  const snap = audio.snapshot();
+  for (const socket of io.sockets.sockets.values()) {
+    if (socket.data.isAdmin) socket.emit('audio_state', snap);
   }
 }
 
@@ -200,6 +208,14 @@ io.on('connection', (socket) => {
     }
   });
 
+  socket.on('set_audio', (payload) => {
+    if (!requireAdmin(socket)) return;
+    const result = audio.apply(payload);
+    if (!result.ok) {
+      socket.emit('admin_notice', { message: result.error });
+    }
+  });
+
   socket.on('select_game', (payload) => {
     if (!requireAdmin(socket)) return;
     const result = state.selectGame(payload && payload.gameId);
@@ -244,16 +260,17 @@ io.on('connection', (socket) => {
         return;
       }
     } else if (result.game.id === 'quiz') {
-      game = new Quiz(io, state, {
+      game = new Quiz(io, state, lights, {
         onScores: broadcast,
         onAbort: abortGame,
+        audio,
       });
       if (!game.init()) {
         abortGame('Не удалось начать викторину');
         return;
       }
     } else if (result.game.id === 'ekivoki') {
-      game = new Ekivoki(io, state, {
+      game = new Ekivoki(io, state, lights, {
         onScores: broadcast,
         onAbort: abortGame,
       });
@@ -263,7 +280,7 @@ io.on('connection', (socket) => {
         return;
       }
     } else if (result.game.id === 'echo') {
-      game = new Echo(io, state, {
+      game = new Echo(io, state, lights, {
         onScores: broadcast,
         onAbort: abortGame,
       });
@@ -452,6 +469,7 @@ process.on('SIGHUP', shutdown);
 
 lights.onChange(emitLights);
 lights.start();
+audio.onChange(emitAudio);
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`PartyBox слушает порт ${PORT}`);

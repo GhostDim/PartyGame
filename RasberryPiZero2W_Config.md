@@ -14,7 +14,7 @@ wi-fi-pass: EDA8HD6D6J
 ```
 Усилитель аудио (с динамиком) - MAX98357A
 Бустер 5.15V - MT3608
-Зарядка -
+Зарядка - TP4056 Type-C с защитой
 Аккумулятор - 18650 2шт.
 Адресная RGB - WS2812B, 48 светодиодов, 4 полосы по 12
 
@@ -153,7 +153,7 @@ sudo reboot
 
 ```
 aplay -l
-aplay -D plughw:CARD=MAX98357A,DEV=0 sounds/startup.wav
+aplay -D plughw:CARD=MAX98357A,DEV=0 sounds/common/startup.wav
 ```
 
 Критерий успеха: в `aplay -l` есть карта MAX98357A и из динамика играет мелодия включения. Схема — в `docs/PINS.md`.

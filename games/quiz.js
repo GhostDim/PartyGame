@@ -8,10 +8,6 @@ const READ_BASE_MS = 1200;
 const READ_PER_CHAR_MS = 65;
 const READ_MIN_MS = 2400;
 const READ_MAX_MS = 6500;
-const BRIEF_BASE_MS = 3200;
-const BRIEF_PER_CHAR_MS = 42;
-const BRIEF_MIN_MS = 7000;
-const BRIEF_MAX_MS = 10000;
 const EMPTY_BET_MS = 2500;
 const SWIPE_MS = 20000;
 const WRONG_FREEZE_MS = 700;
@@ -42,6 +38,13 @@ function take(list, count) {
   return copy.slice(0, count);
 }
 
+function takeCards(cards, count) {
+  const half = Math.floor(count / 2);
+  const yes = take(cards.filter((card) => card.yes), half);
+  const no = take(cards.filter((card) => !card.yes), count - half);
+  return shuffle(yes.concat(no));
+}
+
 function pace(text, base, per, min, max) {
   const chars = Array.from(String(text || '')).length;
   return Math.max(min, Math.min(max, base + chars * per));
@@ -49,10 +52,6 @@ function pace(text, base, per, min, max) {
 
 function readMs(text) {
   return pace(text, READ_BASE_MS, READ_PER_CHAR_MS, READ_MIN_MS, READ_MAX_MS);
-}
-
-function briefMs(text) {
-  return pace(text, BRIEF_BASE_MS, BRIEF_PER_CHAR_MS, BRIEF_MIN_MS, BRIEF_MAX_MS);
 }
 
 function usableQuestion(row) {
@@ -84,16 +83,40 @@ function deal(raw) {
   };
 }
 
+function loadPack(meta) {
+  const name = path.basename(String(meta && meta.file || ''));
+  if (!name.endsWith('.json')) return null;
+  const id = String(meta.id || '').trim();
+  const title = String(meta.title || '').trim();
+  if (!id || !title) return null;
+  const full = path.join(__dirname, '..', 'content', name);
+  const raw = JSON.parse(fs.readFileSync(full, 'utf8'));
+  const questions = (raw.questions || []).filter(usableQuestion);
+  const finals = (raw.finals || []).filter(usableQuestion);
+  const swipes = (raw.swipes || []).filter(usableSwipe);
+  if (questions.length < QUESTION_COUNT || !finals.length || swipes.length < 2) return null;
+  return {
+    id,
+    title,
+    text: String(meta.text || '').trim(),
+    questions,
+    finals,
+    swipes,
+  };
+}
+
 function readBank() {
   if (bankCache) return bankCache;
   try {
     const file = path.join(__dirname, '..', 'content', 'quiz.json');
-    const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
-    const questions = (raw.questions || []).filter(usableQuestion);
-    const finals = (raw.finals || []).filter(usableQuestion);
-    const swipes = (raw.swipes || []).filter(usableSwipe);
-    if (questions.length < QUESTION_COUNT || !finals.length || swipes.length < 2) return null;
-    bankCache = { questions, finals, swipes };
+    const index = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const packs = [];
+    (index.packs || []).forEach((meta) => {
+      const pack = loadPack(meta);
+      if (pack) packs.push(pack);
+    });
+    if (!packs.length) return null;
+    bankCache = packs;
     return bankCache;
   } catch (err) {
     return null;
@@ -101,13 +124,15 @@ function readBank() {
 }
 
 class Quiz {
-  constructor(io, state, hooks) {
+  constructor(io, state, lights, hooks) {
     this.io = io;
     this.state = state;
+    this.lights = lights || null;
     this.hooks = hooks || {};
     this.dead = false;
-    this.phase = 'count';
+    this.phase = 'packs';
     this.steps = [];
+    this.catalog = null;
     this.stepIndex = 0;
     this.roster = [];
     this.base = new Map();
@@ -131,11 +156,12 @@ class Quiz {
     this.timer = null;
     this.later = null;
     this.soon = false;
+    this.greeting = false;
   }
 
   init() {
-    this.steps = this.makeSteps();
-    if (!this.steps) return false;
+    this.catalog = readBank();
+    if (!this.catalog) return false;
     this.roster = [];
     this.base = new Map();
     for (const player of this.state.players.values()) {
@@ -145,14 +171,15 @@ class Quiz {
     }
     if (!this.roster.length) return false;
     this.roster.sort((a, b) => this.nameOf(a).localeCompare(this.nameOf(b), 'ru'));
+    this.steps = [];
     this.stepIndex = 0;
-    console.log('Викторина: ' + QUESTION_COUNT + ' вопросов, 2 свайпа, финал');
-    this.openStep();
+    this.phase = 'packs';
+    console.log('Викторина: выбор пакета');
+    this.emit(false);
     return true;
   }
 
-  makeSteps() {
-    const data = readBank();
+  makeSteps(data) {
     if (!data) return null;
     const picked = take(data.questions, QUESTION_COUNT).map(deal);
     const finalQuestion = deal(take(data.finals, 1)[0]);
@@ -161,7 +188,7 @@ class Quiz {
       up: theme.up,
       down: theme.down,
       hint: theme.hint,
-      cards: take(theme.cards, MINI_CARDS).map((card) => ({ text: card.text, yes: card.yes })),
+      cards: takeCards(theme.cards, MINI_CARDS).map((card) => ({ text: card.text, yes: card.yes })),
     }));
     const steps = [];
     let cursor = 0;
@@ -213,6 +240,21 @@ class Quiz {
     if (data.type === 'answer') this.answer(playerId, data.option);
     else if (data.type === 'swipe') this.swipe(playerId, data.up);
     else if (data.type === 'bet') this.bet(playerId, data.amount, data.lock);
+    else if (data.type === 'pack') this.choosePack(playerId, data.packId);
+  }
+
+  choosePack(playerId, packId) {
+    if (this.phase !== 'packs' || typeof packId !== 'string') return;
+    const player = this.state.players.get(playerId);
+    if (!player || !player.isHost || !player.isOnline) return;
+    const pack = (this.catalog || []).find((item) => item.id === packId);
+    if (!pack) return;
+    const steps = this.makeSteps(pack);
+    if (!steps) return;
+    this.steps = steps;
+    this.stepIndex = 0;
+    console.log('Викторина: пакет «' + pack.title + '»');
+    this.openBriefing();
   }
 
   refresh() {
@@ -226,6 +268,7 @@ class Quiz {
     if (this.later) clearTimeout(this.later);
     this.later = null;
     this.clearHolds();
+    if (this.hooks.audio) this.hooks.audio.stop();
     this.io.emit('quiz_state', null);
   }
 
@@ -235,6 +278,7 @@ class Quiz {
     if (!Number.isInteger(option) || option < 0 || option > 3) return;
     this.answerSeq += 1;
     this.answers.set(playerId, { option, at: Date.now(), seq: this.answerSeq });
+    this.blip('tick');
     this.emit(false);
     this.maybeCloseEarly();
   }
@@ -255,10 +299,12 @@ class Quiz {
       prog.index += 1;
       this.emit(false);
       this.maybeFinishMini();
+      this.blip('good');
       return;
     }
     prog.busy = true;
     this.emit(false);
+    this.blip('bad');
     this.hold(playerId, () => {
       const row = this.progress.get(playerId);
       if (!row) return;
@@ -304,9 +350,12 @@ class Quiz {
     this.answers.clear();
     this.revealRows = null;
     this.soon = false;
-    if (step.type === 'question') this.startCount(() => this.openRead('ask'));
-    else if (step.type === 'mini') this.openMini();
-    else this.startCount(() => this.openFinalRules());
+    if (step.type === 'question') {
+      const next = () => this.startCount(() => this.openRead('ask'));
+      if ((step.number - 1) % QUESTIONS_IN_BLOCK === 0) this.openChoose(next);
+      else next();
+    } else if (step.type === 'mini') this.openMini();
+    else this.openFinalRules();
   }
 
   startCount(done) {
@@ -348,6 +397,21 @@ class Quiz {
     this.emit(false);
   }
 
+  openChoose(done) {
+    if (this.dead || !this.guardOnline()) return;
+    this.phase = 'choose';
+    this.soon = false;
+    this.limit = 0;
+    this.endsAt = 0;
+    this.answers.clear();
+    this.revealRows = null;
+    this.emit(false);
+    this.cue('choose', () => {
+      if (this.dead || this.phase !== 'choose') return;
+      done();
+    });
+  }
+
   openGap(next) {
     if (this.dead || !this.guardOnline()) return;
     this.phase = 'gap';
@@ -357,7 +421,6 @@ class Quiz {
     this.endsAt = 0;
     this.timer = setTimeout(() => {
       if (this.dead || token !== this.token) return;
-      // Варианты выходят здесь. Позже на это место встанет сигнал динамика.
       if (next === 'final') this.openFinal();
       else this.openAsk();
     }, OPTIONS_GAP_MS);
@@ -395,10 +458,13 @@ class Quiz {
     this.swipes.clear();
     this.revealRows = null;
     this.soon = false;
-    const step = this.step();
-    const lines = step && step.theme ? this.miniLines(step.theme) : [];
-    this.arm(briefMs(this.linesText(lines)), () => this.openRun());
+    this.limit = 0;
+    this.endsAt = 0;
     this.emit(false);
+    this.cue('yes_no', () => {
+      if (this.dead || this.phase !== 'mini_intro') return;
+      this.openRun();
+    });
   }
 
   openRun() {
@@ -518,8 +584,13 @@ class Quiz {
     this.answers.clear();
     this.revealRows = null;
     this.soon = false;
-    this.arm(briefMs(this.linesText(this.finalLines())), () => this.openRead('bet'));
+    this.limit = 0;
+    this.endsAt = 0;
     this.emit(false);
+    this.cue('final_question', () => {
+      if (this.dead || this.phase !== 'final_rules') return;
+      this.openChoose(() => this.startCount(() => this.openRead('bet')));
+    });
   }
 
   openFinal() {
@@ -552,6 +623,7 @@ class Quiz {
     const places = (this.podium() || []).map((seat) => seat.id);
     this.state.awardCups('quiz', places);
     this.emit(true);
+    if (this.hooks.audio) this.hooks.audio.play('quiz/nice_game');
   }
 
   scoreAsk() {
@@ -649,6 +721,42 @@ class Quiz {
     this.timer.unref();
   }
 
+  openBriefing() {
+    if (this.dead || !this.guardOnline()) return;
+    this.phase = 'rules';
+    this.greeting = true;
+    this.answers.clear();
+    this.revealRows = null;
+    this.soon = false;
+    this.limit = 0;
+    this.endsAt = 0;
+    this.emit(false);
+    this.cue('pleasant', () => {
+      if (this.dead || this.phase !== 'rules') return;
+      this.greeting = false;
+      this.emit(false);
+      this.cue('quiz_rules', () => {
+        if (this.dead || this.phase !== 'rules') return;
+        this.openStep();
+      });
+    });
+  }
+
+  cue(name, fn) {
+    const token = this.freshToken();
+    this.endsAt = 0;
+    this.limit = 0;
+    const audio = this.hooks.audio;
+    if (!audio) {
+      fn();
+      return;
+    }
+    audio.play('quiz/' + name, () => {
+      if (this.dead || token !== this.token) return;
+      fn();
+    });
+  }
+
   arm(ms, fn) {
     const token = this.freshToken();
     this.limit = ms;
@@ -677,8 +785,31 @@ class Quiz {
     this.later.unref();
   }
 
+  blip(kind) {
+    if (this.lights) this.lights.spark(kind);
+  }
+
+  syncLights() {
+    if (!this.lights) return;
+    let hit = false;
+    if (this.phase === 'reveal' || this.phase === 'final_reveal') {
+      hit = !!(this.revealRows && this.revealRows.some((row) => row.ok));
+    } else if (this.phase === 'mini_board') {
+      hit = this.roster.some((id) => (this.roundPoints.get(id) || 0) > 0);
+    }
+    const timed = this.phase === 'ask' || this.phase === 'final' || this.phase === 'bet';
+    this.lights.quiz({
+      phase: this.phase,
+      count: this.count,
+      endsAt: timed ? this.endsAt : 0,
+      limit: timed ? this.limit : 0,
+      hit,
+    });
+  }
+
   emit(withScores) {
     if (this.dead) return;
+    this.syncLights();
     this.io.emit('quiz_state', this.view());
     this.sendMines();
     if (withScores && this.hooks.onScores) this.hooks.onScores();
@@ -718,6 +849,8 @@ class Quiz {
 
   kicker() {
     const step = this.step();
+    if (this.phase === 'packs') return 'Пакет';
+    if (this.phase === 'rules') return this.greeting ? 'Викторина' : 'Правила';
     if (this.phase === 'over') return 'Итог';
     if (this.phase === 'mini_board') return 'Итог свайпа';
     if (!step) return 'Викторина';
@@ -727,7 +860,9 @@ class Quiz {
   }
 
   hint() {
+    if (this.phase === 'packs') return 'Пакет выбирает ведущий';
     if (this.phase === 'count') return 'Приготовьтесь';
+    if (this.phase === 'choose') return 'Слушайте';
     if (this.phase === 'read' || this.phase === 'gap') return '';
     if (this.phase === 'ask') return 'Верный ответ: 300 первому, 200 второму, 100 остальным';
     if (this.phase === 'reveal' || this.phase === 'final_reveal') return 'Верный ответ подсвечен';
@@ -804,12 +939,17 @@ class Quiz {
     ];
   }
 
-  linesText(lines) {
-    return (lines || []).map((line) => line.text).join(' ');
+  gameLines() {
+    return [
+      { text: 'Девять вопросов. Верный ответ: 300 первому, 200 второму, 100 остальным.' },
+      { text: 'Дважды будет режим «да или нет».' },
+      { text: 'В финале ставка на очки этой викторины.' },
+    ];
   }
 
   ruleLines() {
     const step = this.step();
+    if (this.phase === 'rules' && !this.greeting) return this.gameLines();
     if (this.phase === 'mini_intro' && step && step.theme) return this.miniLines(step.theme);
     if (this.phase === 'final_rules') return this.finalLines();
     if (this.phase === 'bet' && step && step.question) return [{ text: step.question.text }];
@@ -872,7 +1012,10 @@ class Quiz {
     );
     const showCorrect = this.phase === 'reveal' || this.phase === 'final_reveal';
     let text = null;
-    if (this.phase === 'final_rules') text = 'Как устроен финал';
+    if (this.phase === 'packs') text = 'Какой пакет играем?';
+    else if (this.phase === 'rules') text = this.greeting ? 'Приятной игры' : 'Как играть';
+    else if (this.phase === 'choose') text = 'Выберите правильный ответ';
+    else if (this.phase === 'final_rules') text = 'Как устроен финал';
     else if (this.phase === 'mini_board') text = 'Кто как ответил';
     else if (this.phase === 'bet') text = 'Поставьте ставку';
     else if (this.phase !== 'count' && this.phase !== 'over' && step) {
@@ -899,7 +1042,19 @@ class Quiz {
       cardYes: null,
       bets: this.betView(),
       podium: this.podium(),
+      packs: this.packView(),
     };
+  }
+
+  packView() {
+    if (this.phase !== 'packs' || !this.catalog) return null;
+    return this.catalog.map((pack) => ({
+      id: pack.id,
+      title: pack.title,
+      text: pack.text,
+      questions: pack.questions.length,
+      swipes: pack.swipes.length,
+    }));
   }
 }
 

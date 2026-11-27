@@ -75,9 +75,10 @@ function buildDuels(leftIds, rightIds, seededLeft, seededRight) {
 }
 
 class Echo {
-  constructor(io, state, hooks) {
+  constructor(io, state, lights, hooks) {
     this.io = io;
     this.state = state;
+    this.lights = lights || null;
     this.hooks = hooks || {};
     this.dead = false;
     this.problem = '';
@@ -272,9 +273,13 @@ class Echo {
     if (cell !== expect) {
       this.mark[seat] = false;
       this.progress[seat] += 1;
+      this.blip('bad');
     } else {
       this.progress[seat] += 1;
-      if (this.progress[seat] >= this.sequence.length) this.mark[seat] = true;
+      if (this.progress[seat] >= this.sequence.length) {
+        this.mark[seat] = true;
+        this.blip('good');
+      }
     }
     this.emit(false);
     if (this.mark.left != null && this.mark.right != null) this.finishInput();
@@ -292,16 +297,19 @@ class Echo {
       if (n >= MAX_LEN) {
         this.note = 'Цепочка из ' + n + ' взята';
         this.closeDuel();
+        this.blip('good');
         return;
       }
       this.sequence.push(randomCell());
       this.note = 'Дальше длиннее';
       this.beginCount();
+      if (this.phase === 'count') this.blip('good');
       return;
     }
     if (!okL && !okR) {
       this.note = 'Та же цепочка';
       this.beginCount();
+      if (this.phase === 'count') this.blip('bad');
       return;
     }
     if (okL) this.best.left = n;
@@ -760,8 +768,36 @@ class Echo {
     if (this.timer.unref) this.timer.unref();
   }
 
+  blip(kind) {
+    if (this.lights) this.lights.spark(kind);
+  }
+
+  lightWinner() {
+    const left = this.phase === 'over' ? this.scores.left : this.best.left;
+    const right = this.phase === 'over' ? this.scores.right : this.best.right;
+    if (left > right) return 'left';
+    if (right > left) return 'right';
+    return 'tie';
+  }
+
+  syncLights() {
+    if (!this.lights) return;
+    const timed = this.phase === 'input';
+    let winner = '';
+    if (this.phase === 'gap' || this.phase === 'over') winner = this.lightWinner();
+    this.lights.echo({
+      phase: this.phase,
+      count: this.count,
+      lit: this.phase === 'show' ? this.lit : null,
+      endsAt: timed ? this.endsAt : 0,
+      limit: timed ? INPUT_MS : 0,
+      winner,
+    });
+  }
+
   emit(withScores, withMines) {
     if (this.dead) return;
+    this.syncLights();
     this.io.emit('echo_state', this.view());
     if (withMines !== false) this.sendMines();
     if (withScores && this.hooks.onScores) this.hooks.onScores();

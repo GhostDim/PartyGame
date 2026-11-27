@@ -78,6 +78,7 @@
         <div id="quiz-bar" class="quiz-bar" hidden><span></span></div>
         <p id="quiz-count" class="bomb-count" aria-live="assertive" hidden></p>
         <p id="quiz-text" class="quiz-text"></p>
+        <div id="quiz-packs" class="quiz-packs" hidden></div>
         <ul id="quiz-rules" class="quiz-rules" hidden></ul>
         <div id="quiz-options" class="quiz-options"></div>
         <ol id="quiz-board" class="quiz-board" hidden></ol>
@@ -190,6 +191,12 @@
       <span>Вибрация</span>
     </label>
     <p id="vibrate-hint" class="muted" hidden></p>
+    <div id="audio-settings">
+      <p class="label">Звук</p>
+      <label for="audio-volume">Громкость <span id="audio-level">100%</span></label>
+      <input id="audio-volume" type="range" min="0" max="100" step="5" value="100" aria-label="Громкость">
+      <p id="audio-hint" class="muted" hidden></p>
+    </div>
     <div id="lights-settings">
       <p class="label">Подсветка</p>
       <label class="toggle">

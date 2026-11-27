@@ -140,9 +140,10 @@ function readBank() {
 }
 
 class Ekivoki {
-  constructor(io, state, hooks) {
+  constructor(io, state, lights, hooks) {
     this.io = io;
     this.state = state;
+    this.lights = lights || null;
     this.hooks = hooks || {};
     this.dead = false;
     this.problem = '';
@@ -290,11 +291,12 @@ class Ekivoki {
   resolve(success) {
     if (this.dead || this.phase === 'over') return;
     const face = this.face;
+    const played = this.phase === 'play';
     if (success) {
-      if (this.phase !== 'play') return;
+      if (!played) return;
       if (!this.endsAt || Date.now() >= this.endsAt) return;
       if (face < 1 || face > 6) return;
-    } else if (this.phase !== 'play' && this.phase !== 'roll' && this.phase !== 'read') {
+    } else if (!played && this.phase !== 'roll' && this.phase !== 'read') {
       return;
     }
     const id = this.turnId;
@@ -306,10 +308,13 @@ class Ekivoki {
       this.syncScore(id);
       if (this.reachedFinish()) {
         this.finish();
+        this.blip('good');
         return;
       }
     }
     this.advance(success);
+    if (success) this.blip('good');
+    else if (played) this.blip('bad');
   }
 
   applyCells(list) {
@@ -328,8 +333,10 @@ class Ekivoki {
       changed = true;
     });
     if (!changed) return;
-    if (this.reachedFinish()) this.finish();
-    else this.emit(true);
+    if (this.reachedFinish()) {
+      this.finish();
+      this.blip('good');
+    } else this.emit(true);
   }
 
   advance(scored) {
@@ -495,8 +502,25 @@ class Ekivoki {
     if (this.timer.unref) this.timer.unref();
   }
 
+  blip(kind) {
+    if (this.lights) this.lights.spark(kind);
+  }
+
+  syncLights() {
+    if (!this.lights) return;
+    const timed = this.phase === 'play';
+    this.lights.ekivoki({
+      phase: this.phase,
+      face: this.face || 0,
+      away: this.clock === 'away',
+      endsAt: timed ? this.endsAt : 0,
+      limit: timed ? (this.limit || TURN_MS) : 0,
+    });
+  }
+
   emit(withScores) {
     if (this.dead) return;
+    this.syncLights();
     this.io.emit('ekivoki_state', this.view());
     this.sendMines();
     if (withScores && this.hooks.onScores) this.hooks.onScores();

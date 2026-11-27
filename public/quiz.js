@@ -34,9 +34,58 @@ function quizReadyText(view) {
   return '';
 }
 
+function ruCount(n, one, few, many) {
+  const abs = Math.abs(Math.round(Number(n) || 0));
+  const n10 = abs % 10;
+  const n100 = abs % 100;
+  if (n10 === 1 && n100 !== 11) return abs + ' ' + one;
+  if (n10 >= 2 && n10 <= 4 && (n100 < 12 || n100 > 14)) return abs + ' ' + few;
+  return abs + ' ' + many;
+}
+
+function packMeta(pack) {
+  return ruCount(pack.questions, 'вопрос', 'вопроса', 'вопросов')
+    + ' · '
+    + ruCount(pack.swipes, 'тема', 'темы', 'тем')
+    + ' «да/нет»';
+}
+
+function paintPacks(container, view, canPick) {
+  if (!container) return;
+  const packs = view && view.phase === 'packs' ? view.packs : null;
+  if (!packs || !packs.length) {
+    container.hidden = true;
+    container.dataset.key = '';
+    return;
+  }
+  container.hidden = false;
+  const key = packs.map((pack) => pack.id).join('|') + (canPick ? ':on' : ':off');
+  if (container.dataset.key !== key) {
+    container.dataset.key = key;
+    clearNode(container);
+    packs.forEach((pack, index) => {
+      const button = make('button', 'quiz-pack is-' + (index % 4));
+      button.type = 'button';
+      button.dataset.pack = pack.id;
+      button.append(
+        make('span', 'quiz-pack-title', pack.title),
+        make('span', 'quiz-pack-text', pack.text || ''),
+        make('span', 'quiz-pack-meta', packMeta(pack))
+      );
+      container.appendChild(button);
+    });
+  }
+  Array.from(container.children).forEach((button) => {
+    button.disabled = !canPick;
+  });
+}
+
 function quizStatus(view, tvMode) {
   if (!tvMode) return 'Игра идёт на телефонах';
   if (!view || view.phase === 'count') return 'Приготовьтесь';
+  if (view.phase === 'packs') return 'Выбор пакета';
+  if (view.phase === 'rules') return 'Правила';
+  if (view.phase === 'choose') return 'Слушайте';
   if (view.phase === 'read') return 'Читайте вопрос';
   if (view.phase === 'gap') return 'Сейчас варианты';
   if (view.phase === 'ask' || view.phase === 'final') return 'Время отвечать';
@@ -323,7 +372,15 @@ function paintQuizFace(view, me, mine, ids) {
     const hasText = !!(live && live.text) && !cardPhase;
     text.hidden = !hasText;
     if (text.textContent !== (hasText ? live.text : '')) text.textContent = hasText ? live.text : '';
-    text.classList.toggle('is-hold', !!(live && (live.phase === 'read' || live.phase === 'gap' || live.phase === 'bet')));
+    text.classList.toggle('is-hold', !!(live && (
+      live.phase === 'rules'
+      || live.phase === 'choose'
+      || live.phase === 'read'
+      || live.phase === 'gap'
+      || live.phase === 'bet'
+      || live.phase === 'mini_intro'
+      || live.phase === 'final_rules'
+    )));
   }
   return { live, cardPhase };
 }
@@ -349,6 +406,7 @@ function paintQuizPlayer(view, me, mine) {
   } else if (text) {
     text.classList.remove('is-score');
   }
+  paintPacks(document.getElementById('quiz-packs'), face.live, !!(me && me.isHost));
   paintRules(document.getElementById('quiz-rules'), face.live && face.live.rules);
   paintOptions(document.getElementById('quiz-options'), face.live || {}, mine, false);
   const hideRank = face.live && (face.live.phase === 'mini' || face.live.phase === 'mini_board');
@@ -360,7 +418,8 @@ function paintQuizPlayer(view, me, mine) {
   if (note) {
     const phase = face.live && face.live.phase;
     const lockedChoice = (phase === 'ask' || phase === 'final') && mine && mine.option != null;
-    const hint = phase === 'mini' ? '' : ((face.live && face.live.hint) || '');
+    let hint = phase === 'mini' ? '' : ((face.live && face.live.hint) || '');
+    if (phase === 'packs' && me && me.isHost) hint = 'Нажмите пакет';
     note.textContent = lockedChoice ? 'Ответ принят' : (personal || hint);
     note.classList.toggle('is-hint', !personal && !lockedChoice);
     note.hidden = !note.textContent;
@@ -382,6 +441,7 @@ function paintQuizTv(view) {
     count: 'tv-quiz-count',
     text: 'tv-quiz-text',
   });
+  paintPacks(document.getElementById('tv-quiz-packs'), face.live, false);
   paintRules(document.getElementById('tv-quiz-rules'), face.live && face.live.rules);
   paintOptions(document.getElementById('tv-quiz-options'), face.live || {}, null, true);
   paintBoard(document.getElementById('tv-quiz-board'), face.live);
@@ -410,7 +470,7 @@ function syncQuizClock(kind, view) {
   const clock = document.getElementById(kind === 'tv' ? 'tv-quiz-clock' : 'quiz-clock');
   const bar = document.getElementById(kind === 'tv' ? 'tv-quiz-bar' : 'quiz-bar');
   const fill = bar ? bar.querySelector('span') : null;
-  const soft = !!(view && (view.phase === 'read' || view.phase === 'gap' || view.phase === 'final_rules' || view.phase === 'mini_intro'));
+  const soft = !!(view && view.phase === 'read');
   if (!clock || !view || view.left == null || !view.limit) {
     if (clock) {
       clock.hidden = true;
@@ -461,13 +521,14 @@ function reactQuiz(prev, next, me, buzz) {
   if (!next || typeof buzz !== 'function' || !me) return;
   const seated = (next.roster || []).some((seat) => seat.id === me.id);
   if (!seated) return;
+  if (next.phase === 'packs' && (!prev || prev.phase !== 'packs')) buzz(22);
   if (next.phase === 'count' && (!prev || prev.count !== next.count)) buzz(35);
   if (next.phase === 'mini' && (!prev || prev.phase !== 'mini')) buzz([50, 30, 70]);
   else if (next.phase === 'mini' && prev && (prev.text !== next.text || prev.kicker !== next.kicker)) buzz(25);
   if (prev && prev.phase === next.phase) return;
   if (next.phase === 'read') buzz(22);
   if (next.phase === 'ask' || next.phase === 'final' || next.phase === 'bet') buzz([50, 30, 70]);
-  if (next.phase === 'mini_intro' || next.phase === 'final_rules') buzz([20, 30, 20]);
+  if (next.phase === 'rules' || next.phase === 'choose' || next.phase === 'mini_intro' || next.phase === 'final_rules') buzz([20, 30, 20]);
   if (next.phase === 'reveal' || next.phase === 'final_reveal') {
     const row = me && (next.results || []).find((item) => item.id === me.id);
     flashQuizResult(!!(row && row.ok));
