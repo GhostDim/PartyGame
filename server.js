@@ -283,6 +283,7 @@ io.on('connection', (socket) => {
       game = new Echo(io, state, lights, {
         onScores: broadcast,
         onAbort: abortGame,
+        audio,
       });
       if (!game.init()) {
         const message = game.problem || 'Не удалось начать эхо';

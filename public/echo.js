@@ -45,6 +45,7 @@ function echoNextLine(view) {
 
 function echoStatus(view, mine, tvMode) {
   if (!view) return 'Эхо собирается';
+  if (view.phase === 'rules') return 'Правила';
   if (view.phase === 'draft') {
     if (mine && mine.side) return 'Вы в стороне «' + echoTeam(view, mine.side).title + '»';
     return 'Выберите сторону';
@@ -76,6 +77,7 @@ function echoStatus(view, mine, tvMode) {
 
 function echoTvLine(view) {
   if (!view) return 'Эхо';
+  if (view.phase === 'rules') return 'Правила';
   if (view.phase === 'draft') return 'Набор сторон';
   if (view.phase === 'over') return 'Победители';
   if (view.phase === 'cast') return 'Сейчас играют';
@@ -227,6 +229,23 @@ function paintEchoGrid(box, view, interactive, mine) {
   });
 }
 
+function paintEchoRules(container, rules) {
+  if (!container) return;
+  if (!rules || !rules.length) {
+    container.hidden = true;
+    container.dataset.key = '';
+    return;
+  }
+  container.hidden = false;
+  const key = rules.join('|');
+  if (container.dataset.key === key && container.childElementCount) return;
+  container.dataset.key = key;
+  clearNode(container);
+  rules.forEach((line) => {
+    container.appendChild(make('li', null, line));
+  });
+}
+
 function paintEchoPodium(container, podium) {
   if (!container) return;
   if (!podium || !podium.length) {
@@ -245,9 +264,8 @@ function paintEchoPodium(container, podium) {
   container.dataset.key = key;
   clearNode(container);
   podium.forEach((team) => {
-    const card = make('section', 'echo-place is-' + team.side + ' is-place-' + team.place);
-    const metal = team.place === 1 ? 'Золото' : 'Серебро';
-    card.appendChild(make('p', 'echo-place-metal', metal));
+    const card = make('section', 'echo-place is-' + team.side + (team.place === 1 ? ' is-place-1' : ''));
+    if (team.place === 1) card.appendChild(make('p', 'echo-place-metal', 'Золото'));
     card.appendChild(make('h2', null, team.title));
     card.appendChild(make('p', 'echo-place-score', squaresLabel(team.score)));
     const list = make('ul', 'echo-place-list');
@@ -285,12 +303,16 @@ function paintEchoPlayer(view, mine, me, room) {
   }
   syncEchoPress(view);
   const tvMode = !!room.tvMode;
+  const rules = view.phase === 'rules';
   const draft = view.phase === 'draft';
   const cast = view.phase === 'cast';
   const memorise = view.phase === 'count' || view.phase === 'show';
   const input = view.phase === 'input';
   const over = view.phase === 'over';
-  paintEchoScores(view);
+  const scores = document.querySelector('#play-echo .echo-scores');
+  if (scores) scores.hidden = rules;
+  if (!rules) paintEchoScores(view);
+  paintEchoRules(document.getElementById('echo-rules'), rules ? view.rules : null);
 
   const count = document.getElementById('echo-count');
   if (count) {
@@ -327,7 +349,7 @@ function paintEchoPlayer(view, mine, me, room) {
     if (showCast) paintEchoCast(castBox, view);
   }
 
-  const gridOn = !over && !draft && !cast && view.phase !== 'gap' && view.phase !== 'wait' && (input || (memorise && !tvMode));
+  const gridOn = !over && !rules && !draft && !cast && view.phase !== 'gap' && view.phase !== 'wait' && (input || (memorise && !tvMode));
   const grid = document.getElementById('echo-grid');
   if (grid) {
     grid.hidden = !gridOn;
@@ -335,7 +357,7 @@ function paintEchoPlayer(view, mine, me, room) {
   }
 
   const lanes = document.getElementById('echo-lanes');
-  const lanesOn = !tvMode && !draft && !over && !cast && !memorise && !(input && mine && (mine.canTap || mine.failed || mine.done));
+  const lanesOn = !tvMode && !rules && !draft && !over && !cast && !memorise && !(input && mine && (mine.canTap || mine.failed || mine.done));
   if (lanes) {
     lanes.hidden = !lanesOn;
     if (lanesOn) {
@@ -349,7 +371,7 @@ function paintEchoPlayer(view, mine, me, room) {
     const showBegin = !!(draft && me && me.isHost);
     begin.hidden = !showBegin;
     if (showBegin) {
-      begin.disabled = !view.hostSeated || !view.left.seats.length || !view.right.seats.length;
+      begin.disabled = !!view.briefing || !view.hostSeated || !view.left.seats.length || !view.right.seats.length;
     }
   }
 
@@ -363,6 +385,10 @@ function paintEchoTv(view) {
   const note = document.getElementById('tv-echo-note');
   const bench = document.getElementById('tv-echo-bench');
   if (!view) return;
+  const rules = view.phase === 'rules';
+  const stage = document.querySelector('#tv-echo .echo-stage');
+  if (stage) stage.classList.toggle('is-rules', rules);
+  paintEchoRules(document.getElementById('tv-echo-rules'), rules ? view.rules : null);
   const leftTitle = document.getElementById('tv-echo-left-title');
   const rightTitle = document.getElementById('tv-echo-right-title');
   const leftScore = document.getElementById('tv-echo-left-score');
@@ -390,7 +416,7 @@ function paintEchoTv(view) {
     if (showCount) count.textContent = String(view.count);
   }
   if (grid) {
-    const gridOn = !cast && (memorise || input);
+    const gridOn = !rules && !cast && (memorise || input);
     grid.hidden = !gridOn;
     if (gridOn) paintEchoGrid(grid, view, false, null);
   }
@@ -429,11 +455,12 @@ function paintEchoHost(view, room) {
   const live = view.phase === 'cast' || view.phase === 'count' || view.phase === 'show' || view.phase === 'input' || view.phase === 'wait';
   if (begin) {
     begin.hidden = !draft;
-    begin.disabled = !view.hostSeated || !view.left.seats.length || !view.right.seats.length;
+    begin.disabled = !!view.briefing || !view.hostSeated || !view.left.seats.length || !view.right.seats.length;
   }
   if (note) {
     let text = '';
-    if (draft && !view.hostSeated) text = 'Сначала выберите сторону на телефоне';
+    if (view.phase === 'rules' || view.briefing) text = 'Дождитесь объявления';
+    else if (draft && !view.hostSeated) text = 'Сначала выберите сторону на телефоне';
     else if (draft && (!view.left.seats.length || !view.right.seats.length)) text = 'Нужны обе стороны';
     else if (draft && view.bench.length) text = 'Без стороны: ' + view.bench.map((seat) => seat.nickname).join(', ');
     else if (draft) text = 'Обе стороны на месте';

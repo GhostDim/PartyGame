@@ -2,8 +2,8 @@ const fs = require('fs');
 const path = require('path');
 
 const COUNT_MS = 1000;
-const REVEAL_MS = 7000;
-const OPTIONS_GAP_MS = 900;
+const REVEAL_MS = 9000;
+const OPTIONS_GAP_MS = 1500;
 const READ_BASE_MS = 1200;
 const READ_PER_CHAR_MS = 65;
 const READ_MIN_MS = 2400;
@@ -14,11 +14,14 @@ const WRONG_FREEZE_MS = 700;
 const BET_MS = 10000;
 const FINAL_ANSWER_MS = 60000;
 const CLOSE_GAP = 450;
+const PODIUM_STEP_MS = 1800;
+const INTRO_HOLD_MS = 2000;
 const SWIPE_POINTS = 50;
 const QUESTION_COUNT = 9;
 const QUESTIONS_IN_BLOCK = 3;
 const BLOCKS = 3;
-const MINI_CARDS = 8;
+const MINI_CARDS = 12;
+const CONFIRM_CUE = 'common/opoveschenie';
 
 let bankCache = null;
 
@@ -66,7 +69,11 @@ function usableSwipe(row) {
   if (!row || typeof row.title !== 'string' || typeof row.up !== 'string') return false;
   if (typeof row.down !== 'string' || typeof row.hint !== 'string') return false;
   if (!Array.isArray(row.cards) || row.cards.length < MINI_CARDS) return false;
-  return row.cards.every((card) => card && typeof card.text === 'string' && card.text.trim() && typeof card.yes === 'boolean');
+  if (!row.cards.every((card) => card && typeof card.text === 'string' && card.text.trim() && typeof card.yes === 'boolean')) return false;
+  const yes = row.cards.filter((card) => card.yes).length;
+  const no = row.cards.length - yes;
+  const half = Math.floor(MINI_CARDS / 2);
+  return yes >= half && no >= MINI_CARDS - half;
 }
 
 function deal(raw) {
@@ -157,6 +164,7 @@ class Quiz {
     this.later = null;
     this.soon = false;
     this.greeting = false;
+    this.shown = 0;
   }
 
   init() {
@@ -406,9 +414,9 @@ class Quiz {
     this.answers.clear();
     this.revealRows = null;
     this.emit(false);
-    this.cue('choose', () => {
+    this.announce('choose', () => {
       if (this.dead || this.phase !== 'choose') return;
-      done();
+      this.holdIntro(done);
     });
   }
 
@@ -461,9 +469,9 @@ class Quiz {
     this.limit = 0;
     this.endsAt = 0;
     this.emit(false);
-    this.cue('yes_no', () => {
+    this.announce('yes_no', () => {
       if (this.dead || this.phase !== 'mini_intro') return;
-      this.openRun();
+      this.holdIntro(() => this.openRun());
     });
   }
 
@@ -587,9 +595,12 @@ class Quiz {
     this.limit = 0;
     this.endsAt = 0;
     this.emit(false);
-    this.cue('final_question', () => {
+    this.announce('final_question', () => {
       if (this.dead || this.phase !== 'final_rules') return;
-      this.openChoose(() => this.startCount(() => this.openRead('bet')));
+      this.cue('incorrect', () => {
+        if (this.dead || this.phase !== 'final_rules') return;
+        this.holdIntro(() => this.startCount(() => this.openRead('bet')));
+      });
     });
   }
 
@@ -619,11 +630,39 @@ class Quiz {
     this.endsAt = 0;
     this.limit = 0;
     this.phase = 'over';
+    this.shown = 0;
     this.revealRows = null;
-    const places = (this.podium() || []).map((seat) => seat.id);
+    const places = this.ranked().map((seat) => seat.id);
     this.state.awardCups('quiz', places);
     this.emit(true);
-    if (this.hooks.audio) this.hooks.audio.play('quiz/nice_game');
+    this.cue('winners', () => {
+      if (this.dead || this.phase !== 'over') return;
+      this.showNext();
+    });
+  }
+
+  showNext() {
+    const total = this.ranked().length;
+    const top = Math.min(3, total);
+    if (this.shown < top) {
+      this.shown += 1;
+      this.emit(false);
+      this.holdOver(() => this.showNext());
+      return;
+    }
+    this.shown = 'all';
+    this.emit(false);
+  }
+
+  holdOver(fn) {
+    const token = this.freshToken();
+    this.endsAt = 0;
+    this.limit = 0;
+    this.timer = setTimeout(() => {
+      if (this.dead || token !== this.token || this.phase !== 'over') return;
+      fn();
+    }, PODIUM_STEP_MS);
+    this.timer.unref();
   }
 
   scoreAsk() {
@@ -724,25 +763,37 @@ class Quiz {
   openBriefing() {
     if (this.dead || !this.guardOnline()) return;
     this.phase = 'rules';
-    this.greeting = true;
+    this.greeting = false;
     this.answers.clear();
     this.revealRows = null;
     this.soon = false;
     this.limit = 0;
     this.endsAt = 0;
     this.emit(false);
-    this.cue('pleasant', () => {
+    this.announce('quiz_rules', () => {
       if (this.dead || this.phase !== 'rules') return;
-      this.greeting = false;
+      this.greeting = true;
       this.emit(false);
-      this.cue('quiz_rules', () => {
+      this.cue('pleasant', () => {
         if (this.dead || this.phase !== 'rules') return;
         this.openStep();
       });
     });
   }
 
+  announce(name, fn) {
+    this.ping(() => this.cue(name, fn));
+  }
+
+  ping(fn) {
+    this.playClip(CONFIRM_CUE, fn);
+  }
+
   cue(name, fn) {
+    this.playClip('quiz/' + name, fn);
+  }
+
+  playClip(path, fn) {
     const token = this.freshToken();
     this.endsAt = 0;
     this.limit = 0;
@@ -751,10 +802,21 @@ class Quiz {
       fn();
       return;
     }
-    audio.play('quiz/' + name, () => {
+    audio.play(path, () => {
       if (this.dead || token !== this.token) return;
       fn();
     });
+  }
+
+  holdIntro(fn) {
+    const token = this.freshToken();
+    this.endsAt = 0;
+    this.limit = 0;
+    this.timer = setTimeout(() => {
+      if (this.dead || token !== this.token) return;
+      fn();
+    }, INTRO_HOLD_MS);
+    this.timer.unref();
   }
 
   arm(ms, fn) {
@@ -868,7 +930,8 @@ class Quiz {
     if (this.phase === 'reveal' || this.phase === 'final_reveal') return 'Верный ответ подсвечен';
     if (this.phase === 'bet') return '';
     if (this.phase === 'final') return 'Выберите ответ';
-    if (this.phase === 'over') return 'Кубки за места уже у аватаров. Ведущий вернёт всех в лобби';
+    if (this.phase === 'over' && this.shown === 'all') return 'Кубки за места уже у аватаров. Ведущий вернёт всех в лобби';
+    if (this.phase === 'over') return '';
     return '';
   }
 
@@ -918,24 +981,26 @@ class Quiz {
     }));
   }
 
+  ranked() {
+    return this.rosterView().sort((a, b) => b.score - a.score || a.nickname.localeCompare(b.nickname, 'ru'));
+  }
+
   podium() {
     if (this.phase !== 'over') return null;
-    return this.rosterView().sort((a, b) => b.score - a.score || a.nickname.localeCompare(b.nickname, 'ru'));
+    return this.ranked().map((seat, index) => ({
+      id: seat.id,
+      place: index + 1,
+      nickname: seat.nickname,
+      avatar: seat.avatar,
+      score: seat.score,
+      cups: seat.cups,
+    }));
   }
 
   miniLines(theme) {
     return [
       { text: 'Да — ' + theme.up, tone: 'up' },
       { text: 'Нет — ' + theme.down, tone: 'down' },
-      { text: (SWIPE_MS / 1000) + ' секунд. Верный — сразу дальше и ' + SWIPE_POINTS + ' очков. Ошибка — короткая пауза.' },
-    ];
-  }
-
-  finalLines() {
-    return [
-      { text: 'Ставите очки, набранные в этой викторине.' },
-      { text: 'Сначала вопрос. Варианты — после ставки.' },
-      { text: 'Верный ответ приносит ставку, ошибка её забирает.' },
     ];
   }
 
@@ -951,7 +1016,6 @@ class Quiz {
     const step = this.step();
     if (this.phase === 'rules' && !this.greeting) return this.gameLines();
     if (this.phase === 'mini_intro' && step && step.theme) return this.miniLines(step.theme);
-    if (this.phase === 'final_rules') return this.finalLines();
     if (this.phase === 'bet' && step && step.question) return [{ text: step.question.text }];
     return null;
   }
@@ -1018,6 +1082,7 @@ class Quiz {
     else if (this.phase === 'final_rules') text = 'Как устроен финал';
     else if (this.phase === 'mini_board') text = 'Кто как ответил';
     else if (this.phase === 'bet') text = 'Поставьте ставку';
+    else if (this.phase === 'over') text = 'Победители';
     else if (this.phase !== 'count' && this.phase !== 'over' && step) {
       if (step.type === 'mini') text = step.theme.title;
       else if (question) text = question.text;
@@ -1042,6 +1107,7 @@ class Quiz {
       cardYes: null,
       bets: this.betView(),
       podium: this.podium(),
+      shown: this.phase === 'over' ? this.shown : null,
       packs: this.packView(),
     };
   }

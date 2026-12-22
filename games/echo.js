@@ -1,4 +1,4 @@
-const CAST_MS = 10000;
+const CAST_MS = 7000;
 const COUNT_STEP = 1000;
 const CELL_MS = 700;
 const GAP_MS = 250;
@@ -7,6 +7,7 @@ const INPUT_MS = 60000;
 const BEAT_MS = 2000;
 const MAX_LEN = 15;
 const SIDES = ['left', 'right'];
+const CONFIRM_CUE = 'common/opoveschenie';
 
 function cleanTeamName(value) {
   if (typeof value !== 'string') return null;
@@ -106,6 +107,7 @@ class Echo {
     this.endsAt = 0;
     this.token = 0;
     this.timer = null;
+    this.briefing = false;
   }
 
   init() {
@@ -117,14 +119,26 @@ class Echo {
       this.problem = 'Для «Эхо» нужны минимум 2 игрока в сети';
       return false;
     }
-    this.phase = 'draft';
+    this.phase = 'rules';
+    this.briefing = true;
     this.emit(false);
+    this.announce('rules', () => {
+      if (this.dead || this.phase !== 'rules') return;
+      this.phase = 'draft';
+      this.emit(false);
+      this.announce('teams', () => {
+        if (this.dead || this.phase !== 'draft') return;
+        this.briefing = false;
+        this.note = '';
+        this.emit(false);
+      });
+    });
     return true;
   }
 
   onPlayerJoin(playerId) {
     if (this.dead || !playerId) return;
-    if (this.phase === 'draft' || this.phase === 'over') {
+    if (this.phase === 'rules' || this.phase === 'draft' || this.phase === 'over') {
       this.emit(false);
       return;
     }
@@ -141,7 +155,7 @@ class Echo {
 
   onPlayerLeave(playerId) {
     if (this.dead || !playerId) return;
-    if (this.phase === 'draft') {
+    if (this.phase === 'rules' || this.phase === 'draft') {
       this.pull(playerId);
       if (!this.someoneOnline(playerId)) {
         if (this.hooks.onAbort) this.hooks.onAbort('Все игроки вышли из эхо');
@@ -195,6 +209,7 @@ class Echo {
     if (this.dead) return;
     this.dead = true;
     this.bump();
+    if (this.hooks.audio) this.hooks.audio.stop();
     this.io.emit('echo_state', null);
   }
 
@@ -227,6 +242,11 @@ class Echo {
 
   begin(player) {
     if (this.phase !== 'draft' || !player || !player.isHost) return;
+    if (this.briefing) {
+      this.note = 'Дождитесь объявления';
+      this.emit(false);
+      return;
+    }
     if (!this.sideOf(player.id)) {
       this.note = 'Сначала выберите сторону';
       this.emit(false);
@@ -261,6 +281,7 @@ class Echo {
     if (this.phase !== 'cast' && this.phase !== 'count' && this.phase !== 'show' && this.phase !== 'input' && this.phase !== 'wait') return;
     this.settleOpen();
     this.note = 'Дуэль снята. ' + this.gainNote();
+    if (this.hooks.audio) this.hooks.audio.stop();
     this.closeDuel();
   }
 
@@ -389,10 +410,13 @@ class Echo {
     this.count = 0;
     this.resetMarks();
     this.emit(false);
-    this.arm(CAST_MS, () => {
-      if (this.phase !== 'cast') return;
-      this.castKey = this.pairKey();
-      this.beginCount();
+    this.announce('ready', () => {
+      if (this.dead || this.phase !== 'cast') return;
+      this.arm(CAST_MS, () => {
+        if (this.phase !== 'cast') return;
+        this.castKey = this.pairKey();
+        this.beginCount();
+      });
     });
   }
 
@@ -439,6 +463,7 @@ class Echo {
     this.phase = 'show';
     this.lit = this.sequence[this.step];
     this.emit(false, this.step === 0);
+    this.tickClick();
     this.arm(CELL_MS, () => this.flashOff());
   }
 
@@ -478,6 +503,7 @@ class Echo {
     this.lit = null;
     this.count = 0;
     this.bump();
+    if (this.hooks.audio) this.hooks.audio.stop();
     this.emit(false);
   }
 
@@ -493,6 +519,7 @@ class Echo {
     this.duelIndex = this.duels.length;
     console.log('Эхо: счёт ' + this.scores.left + ':' + this.scores.right);
     this.emit(true);
+    this.announce('winners', () => {});
   }
 
   scoreCurrent() {
@@ -653,7 +680,7 @@ class Echo {
   }
 
   lanes() {
-    if (this.phase === 'draft') {
+    if (this.phase === 'rules' || this.phase === 'draft') {
       return {
         left: this.teams.left.ids.map((id, index) => this.laneOf(id, index, 'wait', false, 'left')),
         right: this.teams.right.ids.map((id, index) => this.laneOf(id, index, 'wait', false, 'right')),
@@ -703,7 +730,7 @@ class Echo {
     const rows = [];
     SIDES.forEach((side) => {
       let place = 1;
-      if (!tie && this.scores[side] < Math.max(left, right)) place = 2;
+      if (!tie && this.scores[side] < Math.max(left, right)) place = 0;
       this.teams[side].ids.forEach((id) => rows.push({ id, place }));
     });
     return rows;
@@ -715,7 +742,7 @@ class Echo {
     const tie = left === right;
     const teams = SIDES.map((side) => {
       let place = 1;
-      if (!tie && this.scores[side] < Math.max(left, right)) place = 2;
+      if (!tie && this.scores[side] < Math.max(left, right)) place = 0;
       const players = this.teams[side].ids.map((id) => {
         const row = this.person(id);
         const home = this.broughtOf(id, side);
@@ -735,7 +762,7 @@ class Echo {
         players,
       };
     });
-    teams.sort((a, b) => a.place - b.place || (a.side === 'left' ? -1 : 1));
+    teams.sort((a, b) => b.place - a.place || (a.side === 'left' ? -1 : 1));
     return teams;
   }
 
@@ -746,6 +773,45 @@ class Echo {
         if (!player) return;
         player.score = this.broughtOf(id, side);
       });
+    });
+  }
+
+  tickClick() {
+    const audio = this.hooks.audio;
+    if (audio) audio.play('echo/click');
+  }
+
+  ruleLines() {
+    return [
+      'Две стороны. Каждый играет дуэль со своей стороны.',
+      'Клетки на сетке 3×3 загораются по одной. Запомните порядок.',
+      'Повторите цепочку на телефоне. На шаг одна минута.',
+      'Оба верно — цепочка длиннее. Побеждает сторона с большей суммой квадратов.',
+    ];
+  }
+
+  announce(name, fn) {
+    this.ping(() => this.cue(name, fn));
+  }
+
+  ping(fn) {
+    this.playClip(CONFIRM_CUE, fn);
+  }
+
+  cue(name, fn) {
+    this.playClip('echo/' + name, fn);
+  }
+
+  playClip(path, fn) {
+    const token = this.bump();
+    const audio = this.hooks.audio;
+    if (!audio) {
+      fn();
+      return;
+    }
+    audio.play(path, () => {
+      if (this.dead || token !== this.token) return;
+      fn();
     });
   }
 
@@ -837,7 +903,7 @@ class Echo {
   view() {
     const host = this.state.hostPlayer();
     const lanes = this.lanes();
-    const duel = this.phase === 'draft' ? null : {
+    const duel = this.phase === 'rules' || this.phase === 'draft' ? null : {
       index: this.duelIndex,
       total: this.duels.length,
       left: this.seatPublic('left'),
@@ -865,6 +931,8 @@ class Echo {
       duel,
       bench: this.phase === 'draft' ? this.bench() : [],
       hostSeated: !!(host && this.sideOf(host.id)),
+      briefing: this.briefing,
+      rules: this.phase === 'rules' ? this.ruleLines() : null,
       roster: this.roster(),
       podium: this.phase === 'over' ? this.podium() : null,
       leftMs: this.phase === 'input' && this.endsAt ? Math.max(0, this.endsAt - Date.now()) : null,

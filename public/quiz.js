@@ -224,28 +224,35 @@ function paintBoard(container, view) {
   });
 }
 
-function paintPodium(container, podium) {
+function paintPodium(container, view) {
   if (!container) return;
-  if (!podium || !podium.length) {
+  const podium = view && view.phase === 'over' ? view.podium : null;
+  const shown = view && view.shown;
+  const visible = !podium || !shown ? [] : (shown === 'all' ? podium : podium.slice(0, shown));
+  if (!visible.length) {
     container.hidden = true;
     container.dataset.key = '';
+    clearNode(container);
     return;
   }
   container.hidden = false;
-  const key = podium.map((seat) => seat.id + ':' + seat.score + ':' + cupsKey(seat.cups)).join(',');
+  const key = shown + '#' + visible.map((seat) => seat.id + ':' + seat.place + ':' + seat.score + ':' + cupsKey(seat.cups)).join(',');
   if (container.dataset.key === key && container.childElementCount) return;
+  const freshFrom = container.dataset.key ? container.childElementCount : 0;
   container.dataset.key = key;
   clearNode(container);
-  podium.forEach((seat, index) => {
-    const card = make('div', 'bomb-winner' + (index === 0 ? ' is-first' : ''));
-    const face = make('span', 'bomb-face');
+  visible.forEach((seat, index) => {
+    const top = seat.place <= 3;
+    const row = make('div', 'quiz-place' + (top ? ' is-top is-place-' + seat.place : '') + (index >= freshFrom ? ' is-fresh' : ''));
+    const face = make('span', 'quiz-face');
     paintFace(face, seat.avatar, seat.cups);
-    card.append(
+    row.append(
+      make('span', 'quiz-place-num', String(seat.place)),
       face,
       make('strong', null, seat.nickname),
-      make('span', null, pointsLabel(seat.score))
+      make('span', 'quiz-place-score', pointsLabel(seat.score))
     );
-    container.appendChild(card);
+    container.appendChild(row);
   });
 }
 
@@ -407,7 +414,10 @@ function paintQuizPlayer(view, me, mine) {
     text.classList.remove('is-score');
   }
   paintPacks(document.getElementById('quiz-packs'), face.live, !!(me && me.isHost));
-  paintRules(document.getElementById('quiz-rules'), face.live && face.live.rules);
+  const phoneRules = face.live && face.live.phase !== 'mini_intro' && face.live.phase !== 'final_rules'
+    ? face.live.rules
+    : null;
+  paintRules(document.getElementById('quiz-rules'), phoneRules);
   paintOptions(document.getElementById('quiz-options'), face.live || {}, mine, false);
   const hideRank = face.live && (face.live.phase === 'mini' || face.live.phase === 'mini_board');
   paintBoard(document.getElementById('quiz-board'), hideRank ? null : face.live);
@@ -432,7 +442,7 @@ function paintQuizPlayer(view, me, mine) {
     }
     ready.hidden = !ready.textContent;
   }
-  paintPodium(document.getElementById('quiz-podium'), face.live && face.live.phase === 'over' ? face.live.podium : null);
+  paintPodium(document.getElementById('quiz-podium'), face.live);
 }
 
 function paintQuizTv(view) {
@@ -459,7 +469,7 @@ function paintQuizTv(view) {
   }
   paintBets(document.getElementById('tv-quiz-bets'), face.live || {});
   paintRoster(document.getElementById('tv-quiz-roster'), face.live || { roster: [] });
-  paintPodium(document.getElementById('tv-quiz-podium'), face.live && face.live.phase === 'over' ? face.live.podium : null);
+  paintPodium(document.getElementById('tv-quiz-podium'), face.live);
 }
 
 function syncQuizClock(kind, view) {
@@ -525,6 +535,7 @@ function reactQuiz(prev, next, me, buzz) {
   if (next.phase === 'count' && (!prev || prev.count !== next.count)) buzz(35);
   if (next.phase === 'mini' && (!prev || prev.phase !== 'mini')) buzz([50, 30, 70]);
   else if (next.phase === 'mini' && prev && (prev.text !== next.text || prev.kicker !== next.kicker)) buzz(25);
+  if (next.phase === 'over' && prev && prev.phase === 'over' && next.shown !== prev.shown && next.shown) buzz(28);
   if (prev && prev.phase === next.phase) return;
   if (next.phase === 'read') buzz(22);
   if (next.phase === 'ask' || next.phase === 'final' || next.phase === 'bet') buzz([50, 30, 70]);
